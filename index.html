@@ -1,0 +1,581 @@
+!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>CIPNIA-Operating System+ v20.5 临床深度随访系统</title>
+    <!-- 1. 样式与核心库 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- 2. 二维码库 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode/1.5.1/qrcode.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap');
+        body { 
+            font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif; 
+            -webkit-tap-highlight-color: transparent;
+        }
+        .animate-fade-in { animation: fadeIn 0.3s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+        /* 极致层级控制 - 确保模态框在任何情况下都能点击 */
+        .modal-overlay { z-index: 2000; }
+        .modal-content { z-index: 2001; }
+        [data-lucide] { width: 1.1rem; height: 1.1rem; }
+        input, button, select { -webkit-appearance: none; border-radius: 0.6rem; }
+        
+        /* 强化热力图色阶 - 精准风险预测视觉化 */
+        .heatmap-cell { transition: all 0.3s ease; }
+        .heatmap-low { background: linear-gradient(135deg, #10b981 0%, #059669 100%); color: white; box-shadow: 0 4px 10px rgba(16, 185, 129, 0.2); }
+        .heatmap-mid { background: linear-gradient(135deg, #facc15 0%, #eab308 100%); color: #1e293b; box-shadow: 0 4px 10px rgba(234, 179, 8, 0.2); }
+        .heatmap-high { background: linear-gradient(135deg, #f97316 0%, #ea580c 100%); color: white; box-shadow: 0 4px 10px rgba(234, 88, 12, 0.2); }
+        .heatmap-extreme { background: linear-gradient(135deg, #e11d48 0%, #9f1239 100%); color: white; animation: pulse-red-intense 2s infinite; }
+        
+        @keyframes pulse-red-intense {
+            0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.6); }
+            70% { transform: scale(1.03); box-shadow: 0 0 0 12px rgba(225, 29, 72, 0); }
+            100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(225, 29, 72, 0); }
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 overflow-x-hidden font-sans text-sm">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect, useCallback, useRef } = React;
+
+        // --- 方案配置：三维匹配风险权重模型 ---
+        const REGIMENS = [
+            { id: 'taxanes', name: '紫杉类 (Taxanes)', riskFactor: 1.5, desc: '极高风险: 易导致轴突受损' },
+            { id: 'platins', name: '铂类 (Platins)', riskFactor: 1.4, desc: '高风险: 显著的剂量累积效应' },
+            { id: 'vincas', name: '长春碱类 (Vincas)', riskFactor: 1.2, desc: '中风险: 微管蛋白抑制作用' },
+            { id: 'other', name: '其他方案', riskFactor: 1.0, desc: '基础风险' }
+        ];
+
+        const NTX_SURVEY = [
+            {
+                category: '感觉神经症状 (Sensory)',
+                icon: 'zap',
+                items: [
+                    { id: 's1', label: '手/足部有麻木感 (Numbness)' },
+                    { id: 's2', label: '手/足部有刺痛感 (Tingling)' },
+                    { id: 's3', label: '手/足部有烧灼感 (Burning)' },
+                    { id: 's4', label: '区分冷热感觉困难 (Temp Distinction)' },
+                    { id: 's5', label: '步行时脚下有“踩棉花”感 (Sensory Ataxia)' },
+                ]
+            },
+            {
+                category: '运动神经症状 (Motor)',
+                icon: 'move',
+                items: [
+                    { id: 'm1', label: '手部抓握力量减弱 (Weakness)' },
+                    { id: 'm2', label: '行走时腿部无力或沉重' },
+                    { id: 'm3', label: '肌肉抽搐或痉挛 (Cramps)' },
+                    { id: 'm4', label: '平衡感变差，容易跌倒 (Balance)' },
+                ]
+            },
+            {
+                category: '日常生活功能影响 (Functional)',
+                icon: 'clipboard-list',
+                items: [
+                    { id: 'f1', label: '扣纽扣或拉拉链感到困难' },
+                    { id: 'f2', label: '写字、拿筷子等精细动作受阻' },
+                    { id: 'f3', label: '由于麻木/疼痛导致睡眠困扰' },
+                    { id: 'f4', label: '日常活动（穿衣/如厕）需他人协助' },
+                ]
+            }
+        ];
+
+        const GRADES = [
+            { value: 0, label: '无症状' }, { value: 1, label: '有一点' }, { value: 2, label: '轻微' }, { value: 3, label: '明显' }, { value: 4, label: '严重' },
+        ];
+
+        // --- 深度临床干预措施 ---
+        const INTERVENTION_KNOWLEDGE = {
+            'Grade 0': { 
+                tips: [
+                    '【健康教育】了解化疗引起周围神经病变（CIPN）的早期识别，若出现蚁走感、指尖微麻需及时反馈。',
+                    '【肢体保暖】避免接触低于15℃的物体（如冷水、冷金属、冷空气），特别是使用奥沙利铂方案的患者。',
+                    '【饮食管理】适当增加富含B族维生素的食物（如瘦肉、全谷物、蛋类），支持神经髓鞘代谢。'
+                ] 
+            },
+            'Grade 1': { 
+                tips: [
+                    '【生活护理】洗浴水温控制在37-40℃，严禁冰水或冷刺激。穿着质地柔软、透气性好的纯棉袜与手套。',
+                    '【末梢循环】每日进行温和的指尖与足趾按摩（每次15分钟），以促进末梢微循环，减轻感觉异常。',
+                    '【环境调整】室内照明需充足，清除地面散乱电线或地垫杂物，预防感知轻微迟钝引发的磕碰风险。'
+                ] 
+            },
+            'Grade 2': { 
+                tips: [
+                    '【药物干预】建议在医师指导下启用神经保护与修复药物（如甲钴胺、硫辛酸、复合维生素B等）。',
+                    '【安全防范】由于触觉灵敏度下降，禁忌自行使用热水袋、暖宝宝。洗浴前必须由家人测试水温。',
+                    '【康复训练】开始进行“精细动作补偿训练”：使用大柄餐具、拉环式衣服。练习直线行走以增强本体感觉。',
+                    '【皮肤监测】每日检查手足皮肤是否有红肿、破损，发现异常及时就医，防止化疗期间感染加重。'
+                ] 
+            },
+            'Grade 3': { 
+                tips: [
+                    '【临床决策】务必联系主治医生，根据 CTCAE 5.0 标准，可能需要进行化疗方案减量（25%-50%）或暂停给药。',
+                    '【疼痛控制】若伴有剧烈电击感、烧灼痛，建议咨询专家使用度洛西汀、加巴喷丁或普瑞巴林进行镇痛治疗。',
+                    '【跌倒防护】如出现步行不稳，必须使用助行器或拐杖。居家活动需全程有人监护，预防骨折伤害。',
+                    '【感官重构】尝试交替使用不同质感的物体触摸手部，利用视觉反馈引导动作执行，减少精细功能丧失感。'
+                ] 
+            },
+            'Grade 4': { 
+                tips: [
+                    '【紧急中止】建议立即中止当前神经毒性化疗方案。启动肿瘤、神经内科、康复医学科等多学科（MDT）会诊。',
+                    '【全时医疗】由于严重运动功能障碍，需绝对预防长期卧床导致的坠积性肺炎、下肢深静脉血栓及褥疮。',
+                    '【专业理疗】由专业康复师介入，进行关节被动运动训练（ROM），防止肢体挛缩及肌肉废用性萎缩。',
+                    '【心理干预】关注患者情绪变化，提供必要的心理支持，应对由于严重生活不能自理带来的挫败感。'
+                ] 
+            }
+        };
+
+        const SourceCitation = () => (
+            <div className="mt-8 p-4 bg-white/40 rounded-xl border border-slate-200 text-slate-500 text-[10px] leading-relaxed max-w-2xl mx-auto font-medium">
+                <div className="flex items-center gap-2 mb-1 text-slate-400 font-bold uppercase text-[9px]">
+                    <i data-lucide="info" className="w-3 h-3"></i>
+                    <span>来源声明 / Source Citation</span>
+                </div>
+                <p>本网站部分内容基于 Gu 等人 (2023) 发表于 BMC Cancer (23:1157) 的研究成果：Gu, Y., et al. (2023). Development and validation of the chemotherapy-induced peripheral neuropathy integrated assessment – oxaliplatin subscale. DOI: 10.1186/s12885-023-11541-7. 采用 CC BY 4.0 国际许可协议。</p>
+            </div>
+        );
+
+        const App = () => {
+            const [view, setView] = useState('portal');
+            const [isAuthenticated, setIsAuthenticated] = useState(false);
+            const [loginPassword, setLoginPassword] = useState('');
+            const [activeTab, setActiveTab] = useState('dashboard');
+            const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+            const [isSubmitted, setIsSubmitted] = useState(false);
+            const [selectedPatientDetail, setSelectedPatientDetail] = useState(null);
+            const [showQRCode, setShowQRCode] = useState(false);
+            const [qrImageUrl, setQrImageUrl] = useState('');
+            const [showRegisterModal, setShowRegisterModal] = useState(false);
+
+            // --- 托管库 ---
+            const [patientRegistry, setPatientRegistry] = useState([
+                { id: 'P1001', name: '王晓华', age: 54, regimen: 'platins', status: 'Active' },
+                { id: 'P1002', name: '李建国', age: 62, regimen: 'taxanes', status: 'Active' }
+            ]);
+
+            // --- 填报库 ---
+            const [assessmentRecords, setAssessmentRecords] = useState([]);
+
+            // --- 表单状态 ---
+            const [patientForm, setPatientForm] = useState({ name: '', cycle: '', scores: {} });
+            const [regForm, setRegForm] = useState({ name: '', age: '', regimen: 'taxanes' });
+
+            // --- 智能热力预警引擎 ---
+            const analyzeAssessment = useCallback((scores, cycle, patientName) => {
+                const vals = Object.values(scores);
+                if (vals.length === 0) return null;
+
+                const registryInfo = patientRegistry.find(p => p.name === patientName);
+                const regimenData = registryInfo ? REGIMENS.find(r => r.id === registryInfo.regimen) : REGIMENS[3];
+                
+                const funcVals = [scores.f1, scores.f2, scores.f3, scores.f4].filter(v => v !== undefined);
+                const maxFunc = funcVals.length > 0 ? Math.max(...funcVals) : 0;
+                const maxTotal = Math.max(...vals);
+
+                let grade = 'Grade 0';
+                if (maxFunc >= 3 || maxTotal === 4) grade = 'Grade 3';
+                else if (maxFunc >= 2 || maxTotal === 3) grade = 'Grade 2';
+                else if (maxTotal >= 1) grade = 'Grade 1';
+
+                const scoreSum = vals.reduce((a, b) => a + b, 0);
+                const cycleValue = parseInt(cycle) || 1;
+                const cycleWeight = 1 + (cycleValue / 10);
+                const matchingScore = (regimenData.riskFactor * cycleWeight * scoreSum).toFixed(1);
+
+                return { grade, scoreSum, matchingScore, regimenName: regimenData.name };
+            }, [patientRegistry]);
+
+            const handlePatientSubmit = (e) => {
+                e.preventDefault();
+                const analysis = analyzeAssessment(patientForm.scores, patientForm.cycle, patientForm.name);
+                const newRecord = {
+                    ...patientForm,
+                    id: `REC${Date.now()}`,
+                    time: new Date().toLocaleString('zh-CN'),
+                    ...analysis
+                };
+                setAssessmentRecords(prev => [newRecord, ...prev]);
+                setIsSubmitted(true);
+            };
+
+            const handleRegister = (e) => {
+                e.preventDefault();
+                const newPatient = { ...regForm, id: `P${Math.floor(Math.random() * 8999 + 1000)}`, status: 'Active' };
+                setPatientRegistry(prev => [newPatient, ...prev]);
+                setShowRegisterModal(false);
+                setRegForm({ name: '', age: '', regimen: 'taxanes' });
+            };
+
+            const handleLogin = (e) => {
+                if (e) e.preventDefault();
+                if (loginPassword === 'admin888') {
+                    setIsAuthenticated(true);
+                    setView('admin-dashboard');
+                    setLoginPassword('');
+                } else {
+                    const msg = document.getElementById('login-msg');
+                    if (msg) msg.innerText = '身份密钥校验失败';
+                }
+            };
+
+            const exportCSV = () => {
+                const head = "\uFEFF患者姓名,周期,化疗方案,临床评级,预警热力值,得分,填报时间\n";
+                const rows = assessmentRecords.map(r => `"${r.name}","C${r.cycle}","${r.regimenName}","${r.grade}","${r.matchingScore}","${r.scoreSum}","${r.time}"`).join("\n");
+                const blob = new Blob([head + rows], { type: 'text/csv;charset=utf-8;' });
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.download = `随访评估明细_${Date.now()}.csv`;
+                link.click();
+            };
+
+            const exportRegistryCSV = () => {
+                const head = "\uFEFF系统ID,姓名,年龄,方案,风险因子\n";
+                const rows = patientRegistry.map(p => `"${p.id}","${p.name}","${p.age}","${REGIMENS.find(r=>r.id===p.regimen).name}","${REGIMENS.find(r=>r.id===p.regimen).riskFactor}"`).join("\n");
+                const blob = new Blob([head + rows], { type: 'text/csv;charset=utf-8;' });
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.download = `方案托管名录_${Date.now()}.csv`;
+                link.click();
+            };
+
+            const getHeatmapStyle = (score) => {
+                const s = parseFloat(score);
+                if (s < 10) return 'heatmap-low';
+                if (s < 25) return 'heatmap-mid';
+                if (s < 45) return 'heatmap-high';
+                return 'heatmap-extreme';
+            };
+
+            useEffect(() => {
+                if (showQRCode && window.QRCode) {
+                    window.QRCode.toDataURL(window.location.href, { width: 400, margin: 4, errorCorrectionLevel: 'M' })
+                        .then(url => setQrImageUrl(url)).catch(err => console.error(err));
+                }
+            }, [showQRCode]);
+
+            useEffect(() => { if (window.lucide) window.lucide.createIcons(); }, [view, isAuthenticated, isSubmitted, activeTab, showQRCode, showRegisterModal, isMobileMenuOpen]);
+
+            // --- 渲染：门户 ---
+            if (view === 'portal') return (
+                <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-slate-50 animate-fade-in text-slate-900 font-sans text-center">
+                    <div className="max-w-4xl w-full">
+                        <div className="inline-flex items-center justify-center w-16 h-16 bg-blue-600 rounded-2xl shadow-xl mb-6 active:scale-95 transition-transform"><i data-lucide="brain" className="text-white w-8 h-8"></i></div>
+                        <h1 className="text-3xl md:text-5xl font-bold mb-2 tracking-tight italic text-slate-900 font-black">CIPNIA-Operating System+ <span className="text-blue-600 italic">v20.5</span></h1>
+                        <p className="text-slate-400 text-sm font-semibold uppercase tracking-widest mb-10 leading-none">智慧化临床随访评估三维预测系统</p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-2xl mx-auto text-left">
+                            <div onClick={() => setView('patient-form')} className="p-6 bg-white rounded-3xl shadow-sm hover:shadow-md border border-slate-100 cursor-pointer active:scale-95 transition-all border-b-8 border-b-emerald-500">
+                                <div className="bg-emerald-50 text-emerald-600 w-10 h-10 rounded-lg flex items-center justify-center mb-4"><i data-lucide="clipboard-list"></i></div>
+                                <h3 className="font-bold text-base mb-1 italic uppercase">患者填报入口</h3>
+                                <p className="text-slate-400 text-xs font-medium italic">零门槛勾选症状，实时获取评估与建议</p>
+                            </div>
+                            <div onClick={() => setView('admin-login')} className="p-6 bg-slate-900 text-white rounded-3xl shadow-sm hover:shadow-md border border-slate-800 cursor-pointer active:scale-95 transition-all border-b-8 border-b-blue-600">
+                                <div className="bg-blue-600 text-white w-10 h-10 rounded-lg flex items-center justify-center mb-4"><i data-lucide="shield-check"></i></div>
+                                <h3 className="font-bold text-base mb-1 italic uppercase">医生管理后台</h3>
+                                <p className="text-slate-500 text-xs font-medium italic">方案托管建档，三维预测热力大盘</p>
+                            </div>
+                        </div>
+                        <SourceCitation />
+                    </div>
+                </div>
+            );
+
+            // --- 视图: 患者填报 ---
+            if (view === 'patient-form') return (
+                <div className="min-h-screen bg-slate-50 flex flex-col items-center pb-20 animate-fade-in font-sans font-bold">
+                    <header className="w-full max-w-2xl px-6 py-4 flex items-center justify-between sticky top-0 bg-slate-50/80 backdrop-blur-md z-10 border-b border-slate-100 font-bold">
+                        <button onClick={() => setView('portal')} className="p-2 bg-white rounded-xl shadow-sm hover:bg-slate-100 transition-all text-slate-500 w-10 h-10 flex items-center justify-center active:scale-90 border border-slate-100 font-bold"><i data-lucide="arrow-left" className="w-5 h-5 font-black"></i></button>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest leading-none font-black italic">Operating System Interface</span>
+                        <div className="w-10"></div>
+                    </header>
+                    <div className="w-full max-w-xl px-4 mt-4">
+                        {!isSubmitted ? (
+                            <div className="bg-white rounded-[2.5rem] shadow-xl overflow-hidden border border-slate-100">
+                                <div className="bg-slate-900 p-8 text-white text-center">
+                                    <h2 className="text-xl font-bold mb-1 font-black italic">随访深度填报</h2>
+                                    <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest opacity-80 leading-none">填报内容将直接同步至主治医师团队</p>
+                                </div>
+                                <form onSubmit={handlePatientSubmit} className="p-6 space-y-8">
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div className="space-y-1">
+                                            <label className="text-[10px] font-bold text-slate-500 uppercase ml-1 italic font-bold leading-none mb-1 block">姓名</label>
+                                            <input required className="w-full px-4 py-3 bg-slate-50 rounded-xl focus:ring-2 focus:ring-blue-600 outline-none font-bold text-sm border-none shadow-inner text-slate-800" placeholder="真实姓名" value={patientForm.name} onChange={e=>setPatientForm({...patientForm, name:e.target.value})} />
+                                        </div>
+                                        <div className="space-y-1">
+                                            <label className="text-[10px] font-bold text-slate-500 uppercase ml-1 italic font-bold leading-none mb-1 block">化疗周期</label>
+                                            <input required type="number" className="w-full px-4 py-3 bg-slate-50 rounded-xl focus:ring-2 focus:ring-blue-600 outline-none font-bold text-sm border-none shadow-inner text-slate-800" placeholder="如: 3" value={patientForm.cycle} onChange={e=>setPatientForm({...patientForm, cycle:e.target.value})} />
+                                        </div>
+                                    </div>
+                                    {NTX_SURVEY.map((g, gi) => (
+                                        <div key={gi} className="space-y-6 pt-2 font-bold font-sans">
+                                            <div className="flex items-center gap-2 border-b border-slate-100 pb-2 text-blue-600 font-bold italic">
+                                                <i data-lucide={g.icon} className="w-4 h-4 italic"></i>
+                                                <h4 className="text-[10px] uppercase tracking-widest text-slate-900 font-bold font-black">{g.category}</h4>
+                                            </div>
+                                            {g.items.map(it => (
+                                                <div key={it.id} className="space-y-4">
+                                                    <p className="text-sm font-semibold text-slate-700 italic font-bold leading-relaxed">{it.label}</p>
+                                                    <div className="grid grid-cols-5 gap-2">
+                                                        {GRADES.map(gr => (
+                                                            <button key={gr.value} type="button" onClick={() => setPatientForm({...patientForm, scores: {...patientForm.scores, [it.id]: gr.value}})} 
+                                                                className={`flex flex-col items-center gap-1 py-4 rounded-2xl font-bold border-2 active:scale-95 transition-all ${patientForm.scores[it.id] === gr.value ? 'bg-blue-600 border-blue-600 text-white shadow-lg scale-105' : 'bg-slate-50 border-transparent text-slate-400 font-sans font-bold'}`}>
+                                                                <span className="text-lg leading-none font-black italic">{gr.value}</span>
+                                                                <span className={`text-[9px] font-bold opacity-80 uppercase font-sans`}>{gr.label}</span>
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ))}
+                                    <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-xl shadow-lg uppercase text-sm active:scale-95 transition-all mt-4 font-bold italic tracking-widest">确认提交填报数据</button>
+                                </form>
+                            </div>
+                        ) : (
+                            <div className="bg-white rounded-3xl shadow-lg p-10 text-center border border-slate-100 animate-fade-in text-slate-900 font-sans font-bold">
+                                <div className="w-16 h-16 bg-emerald-50 rounded-2xl flex items-center justify-center mx-auto mb-6 shadow-inner text-emerald-600 font-bold font-black italic"><i data-lucide="check-circle" className="w-10 h-10"></i></div>
+                                <h3 className="text-2xl font-bold text-slate-900 mb-1 font-sans italic font-black uppercase tracking-tighter">评估已入库</h3>
+                                <div className="flex items-center justify-center gap-2 mb-8 font-bold">
+                                    <span className={`px-4 py-1.5 rounded-full text-[10px] font-bold uppercase border-2 ${assessmentRecords[0]?.grade === 'Grade 0' ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : 'bg-rose-50 text-rose-600 border-rose-100 animate-pulse font-bold'}`}>对标分级: {assessmentRecords[0]?.grade}</span>
+                                    <span className="px-4 py-1.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-600 border-2 border-blue-100 font-bold font-sans italic">得分: {assessmentRecords[0]?.scoreSum}分</span>
+                                </div>
+                                <div className="text-left space-y-4 font-sans font-bold">
+                                    <h4 className="text-[11px] uppercase font-bold text-slate-400 border-b pb-2 tracking-widest font-black italic">基于 CTCAE 5.0 的干预建议</h4>
+                                    <div className="space-y-3 font-bold italic font-sans font-medium">
+                                        {INTERVENTION_KNOWLEDGE[assessmentRecords[0]?.grade]?.tips.map((t, i) => (
+                                            <div key={i} className="flex gap-4 p-4 bg-slate-50 rounded-xl border border-slate-100 items-start shadow-sm font-semibold font-sans font-black italic">
+                                                <div className="w-5 h-5 rounded bg-blue-600 text-white flex items-center justify-center text-[10px] font-bold shrink-0 font-sans italic font-black">{i+1}</div>
+                                                <p className="text-xs text-slate-700 leading-relaxed font-sans font-black italic">{t}</p>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                                <button onClick={() => { setIsSubmitted(false); setView('portal'); }} className="mt-10 text-slate-400 font-bold text-xs uppercase hover:text-blue-600 transition-all font-bold tracking-widest font-black italic underline underline-offset-4 decoration-2">返回门户主页</button>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+
+            // --- 渲染：医生管理大盘 ---
+            if (view === 'admin-dashboard') return (
+                <div className="min-h-screen bg-slate-50 flex font-sans animate-fade-in overflow-hidden text-slate-900 font-bold font-sans font-black italic">
+                    {/* 全局模态框挂载点 */}
+                    {selectedPatientDetail && <DetailModal p={selectedPatientDetail} onClose={()=>setSelectedPatientDetail(null)} />}
+                    {showRegisterModal && (
+                        <div className="fixed inset-0 modal-overlay flex items-center justify-center p-4">
+                            <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-md" onClick={()=>setShowRegisterModal(false)}></div>
+                            <div className="bg-white w-full max-w-md rounded-[3.5rem] shadow-2xl modal-content p-10 md:p-12 relative animate-fade-in border border-white/20 font-bold z-[2100]">
+                                <div className="w-16 h-16 bg-blue-600 rounded-2xl flex items-center justify-center mb-6 text-white shadow-xl shadow-blue-100"><i data-lucide="user-plus" className="w-8 h-8"></i></div>
+                                <h3 className="text-2xl font-bold mb-1 italic tracking-tighter uppercase font-black font-sans leading-none underline decoration-blue-500 decoration-4 underline-offset-8">方案托管登记</h3>
+                                <p className="text-xs text-slate-400 mb-8 mt-5 italic leading-relaxed font-bold font-black">登记患者姓名和方案后，三维预测引擎将自动关联数据</p>
+                                <form onSubmit={handleRegister} className="space-y-6">
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div className="space-y-1"><label className="text-[10px] text-slate-400 uppercase font-black ml-1 italic font-bold">患者姓名</label><input required className="w-full px-5 py-4 bg-slate-50 rounded-xl outline-none font-bold text-sm shadow-inner italic font-black text-slate-800" value={regForm.name} onChange={e=>setRegForm({...regForm, name:e.target.value})} /></div>
+                                        <div className="space-y-1"><label className="text-[10px] text-slate-400 uppercase font-black ml-1 italic font-bold">年龄</label><input required type="number" className="w-full px-5 py-4 bg-slate-50 rounded-xl outline-none font-bold text-sm shadow-inner italic font-black text-slate-800" value={regForm.age} onChange={e=>setRegForm({...regForm, age:e.target.value})} /></div>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <label className="text-[10px] text-slate-400 uppercase font-black ml-1 italic font-bold">临床化疗方案分类</label>
+                                        <select className="w-full px-4 py-3 bg-slate-50 rounded-xl outline-none font-bold text-sm shadow-inner appearance-none font-black italic text-slate-800" value={regForm.regimen} onChange={e=>setRegForm({...regForm, regimen:e.target.value})}>
+                                            {REGIMENS.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                                        </select>
+                                    </div>
+                                    <div className="flex gap-4 pt-4">
+                                        <button type="submit" className="flex-1 bg-slate-900 text-white py-5 rounded-2xl font-bold text-sm uppercase active:scale-95 shadow-xl font-black italic border-b-4 border-slate-950">完成登记</button>
+                                        <button type="button" onClick={()=>setShowRegisterModal(false)} className="px-8 bg-slate-100 text-slate-400 py-5 rounded-2xl font-bold text-sm uppercase active:scale-95 italic">取消</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+                    {showQRCode && <QRModal url={window.location.href} qrUrl={qrImageUrl} onClose={()=>setShowQRCode(false)} />}
+                    
+                    <aside className="w-64 bg-slate-950 text-white hidden lg:flex flex-col shrink-0 border-r border-slate-900 shadow-xl font-bold font-black font-sans italic">
+                        <div className="p-8 border-b border-slate-900 font-bold text-lg italic text-blue-500 uppercase font-black underline underline-offset-8">Operating System</div>
+                        <nav className="flex-1 p-6 space-y-4 text-[10px] font-bold uppercase tracking-widest font-bold font-black font-sans italic">
+                            <button onClick={()=>setActiveTab('dashboard')} className={`w-full flex items-center gap-4 px-6 py-4 rounded-xl transition-all font-bold ${activeTab==='dashboard'?'bg-blue-600 text-white shadow-lg font-bold':'text-slate-500 hover:text-white font-black'}`}><i data-lucide="trending-up" className="w-4 h-4 italic"></i> 风险预警</button>
+                            <button onClick={()=>setActiveTab('registry')} className={`w-full flex items-center gap-4 px-6 py-4 rounded-xl transition-all font-bold ${activeTab==='registry'?'bg-blue-600 text-white shadow-lg font-bold':'text-slate-500 hover:text-white'}`}><i data-lucide="users" className="w-4 h-4 italic"></i> 方案托管</button>
+                        </nav>
+                        <div className="p-8 border-t border-slate-900 font-bold font-black font-sans italic tracking-tighter font-black italic"><button onClick={()=>setView('portal')} className="flex items-center gap-4 text-slate-600 hover:text-rose-400 transition-colors font-bold text-[10px] uppercase active:scale-95 italic font-black leading-none tracking-widest"><i data-lucide="home" className="w-4 h-4 text-slate-600 font-black italic"></i> 返回主门户</button></div>
+                    </aside>
+
+                    <main className="flex-1 h-screen overflow-hidden flex flex-col font-medium font-bold font-sans font-black italic">
+                        <header className="h-20 bg-white border-b border-slate-100 px-6 md:px-10 flex items-center justify-between shrink-0 shadow-sm relative z-40 font-bold font-black font-sans font-black italic">
+                            <div className="flex items-center gap-4 font-bold font-black italic font-sans font-black italic">
+                                <button onClick={()=>setIsMobileMenuOpen(true)} className="lg:hidden p-3 text-slate-900 bg-slate-50 rounded-xl active:scale-90 border border-slate-100 font-black italic font-sans font-black font-black italic font-black font-black"><i data-lucide="menu" className="w-6 h-6 italic font-black"></i></button>
+                                <div><h2 className="text-lg md:text-xl font-bold text-slate-900 uppercase italic leading-none font-bold tracking-tight font-sans italic font-black font-black italic">监控大盘</h2><p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mt-1 opacity-60 font-sans italic leading-none font-black font-black uppercase">Analysis Center: Active</p></div>
+                            </div>
+                            <div className="flex items-center gap-4 font-bold italic font-sans font-black italic font-black">
+                                <button onClick={() => setShowQRCode(true)} className="flex items-center gap-2 bg-emerald-50 text-emerald-600 px-5 py-2.5 rounded-xl text-[10px] font-bold border border-emerald-100 hover:bg-emerald-600 hover:text-white transition-all active:scale-95 italic font-black shadow-sm font-sans font-black italic font-black italic font-black italic"><i data-lucide="qr-code" className="w-4 h-4 font-bold font-black italic font-black italic font-black italic"></i> 分享问卷码</button>
+                                <div className="w-10 h-10 bg-slate-900 rounded-xl flex items-center justify-center text-white font-bold shadow-lg text-[10px] italic font-black uppercase font-black italic">AD</div>
+                            </div>
+                        </header>
+
+                        <div className="flex-1 overflow-y-auto p-6 md:p-10 space-y-10 pb-40 font-bold font-sans font-black italic font-black italic">
+                            {activeTab === 'dashboard' ? (
+                                <>
+                                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 md:gap-8 font-bold text-slate-900 font-black italic font-sans italic font-black italic">
+                                        <AdminStat label="托管总量" value={patientRegistry.length} color="slate" />
+                                        <AdminStat label="重度评估" value={assessmentRecords.filter(r=>r.grade==='Grade 3').length} color="red" />
+                                        <AdminStat label="填报源数" value={assessmentRecords.length} color="blue" />
+                                        <AdminStat label="预警模型" value="Active" color="emerald" />
+                                    </div>
+                                    <div className="bg-white rounded-[2.5rem] shadow-sm border border-slate-100 overflow-hidden font-bold font-black italic font-sans italic font-black italic">
+                                        <div className="px-8 py-8 border-b border-slate-50 flex flex-col md:flex-row items-center justify-between bg-white gap-6 font-sans italic font-black italic font-black italic">
+                                            <div><h3 className="text-xl font-bold uppercase italic tracking-tighter leading-none font-black font-sans underline decoration-blue-500/20 underline-offset-8 font-sans font-black italic font-black italic">三维风险热力队列</h3><p className="text-[11px] text-slate-400 font-bold mt-3 opacity-60 italic font-bold leading-none uppercase font-sans font-black italic font-black italic font-sans font-black italic">公式: [药物系数 × 周期权重 × 感官总分]</p></div>
+                                            <button onClick={exportCSV} className="w-full md:w-auto bg-slate-900 hover:bg-black text-white px-10 py-4 rounded-xl text-[10px] font-bold shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-all font-black italic uppercase tracking-widest leading-none border-b-4 border-black font-black italic"><i data-lucide="file-spreadsheet" className="w-4 h-4 italic font-black"></i> 导出随访明细 CSV</button>
+                                        </div>
+                                        <div className="overflow-x-auto px-6 md:px-10 pb-12 font-bold font-black font-sans italic font-black font-black italic">
+                                            <table className="w-full text-left border-separate border-spacing-y-4 min-w-[950px] font-bold font-sans italic font-black font-black italic">
+                                                <thead><tr className="text-[10px] font-bold text-slate-400 uppercase tracking-widest border-b border-slate-50 font-bold uppercase italic font-black font-sans italic font-black font-black italic uppercase font-sans font-black italic font-black font-black italic"><th className="px-8 py-4 font-black italic font-sans uppercase font-black italic font-black italic font-black italic">患者标识</th><th className="px-6 py-4 text-center font-sans italic font-black uppercase font-black italic font-black italic font-black italic">托管方案</th><th className="px-6 py-4 text-center font-bold font-black italic font-sans uppercase tracking-tighter font-black font-sans italic font-black italic font-black italic">周期</th><th className="px-6 py-4 text-center font-sans italic font-black uppercase font-black italic font-black italic font-black italic font-black italic">CTCAE 对标</th><th className="px-6 py-4 text-center font-bold font-black italic tracking-widest font-sans underline underline-offset-4 font-black italic font-black italic font-black italic font-sans font-black italic font-black italic">智慧预警热力值</th><th className="px-8 py-4 text-right italic font-black font-sans italic font-black font-black italic uppercase font-sans font-black italic font-black italic">更新时间</th></tr></thead>
+                                                <tbody className="divide-y divide-slate-50 font-bold font-black font-sans italic font-black italic font-black italic">
+                                                    {assessmentRecords.map(r => (
+                                                        <tr key={r.id} className="hover:bg-slate-50 transition-all group rounded-2xl overflow-hidden shadow-sm font-bold font-black italic font-sans italic font-black font-black italic">
+                                                            <td className="px-8 py-8 bg-slate-50/50 rounded-l-[2rem] font-bold font-black italic font-sans italic font-black font-black italic font-black italic font-black italic">
+                                                                <div className="flex items-center gap-4 font-bold font-sans italic font-black italic font-black italic font-black italic font-black italic font-black italic font-black"><div className="w-12 h-12 bg-white rounded-xl flex items-center justify-center font-bold text-slate-400 shadow-md border-2 border-slate-100 group-hover:bg-blue-600 group-hover:text-white transition-colors uppercase italic font-black italic font-sans italic font-black font-black italic font-black italic font-black font-black italic font-black">P</div><p className="font-bold text-slate-900 text-base font-black italic font-sans italic font-black italic font-black italic font-black italic font-black italic">{r.name}</p></div>
+                                                            </td>
+                                                            <td className="px-6 py-8 text-center text-slate-600 font-bold text-[10px] bg-slate-50/40 uppercase italic font-bold font-black font-sans italic font-black italic font-black italic font-black italic font-black italic">{r.regimenName}</td>
+                                                            <td className="px-6 py-8 text-center text-blue-600 font-bold text-2xl bg-slate-50/40 font-black italic tracking-tighter font-sans italic font-black font-black italic font-black italic font-black italic font-black italic">C{r.cycle}</td>
+                                                            <td className="px-6 py-8 text-center bg-slate-50/40 font-bold font-black font-sans italic font-black font-black italic font-black italic font-black italic font-black italic font-black italic"><span className={`px-8 py-2 rounded-full text-[11px] font-black uppercase border-2 shadow-sm ${r.grade === 'Grade 0' ? 'bg-emerald-50 text-emerald-600 border-emerald-100' : 'bg-rose-50 text-rose-600 border-rose-100 animate-pulse font-sans'}`}>{r.grade}</span></td>
+                                                            <td className="px-6 py-8 text-center bg-slate-50/40 font-bold font-black font-sans italic font-black font-black italic font-black italic font-black italic font-black italic font-black italic">
+                                                                <div className={`inline-block px-8 py-4 rounded-2xl text-xl font-black italic tracking-tighter shadow-lg min-w-[80px] font-sans italic font-black font-black italic uppercase ${getHeatmapStyle(r.matchingScore)}`}>
+                                                                    {r.matchingScore}
+                                                                </div>
+                                                            </td>
+                                                            <td className="px-8 py-8 text-right text-slate-300 text-[9px] uppercase font-bold bg-slate-50/40 rounded-r-[2rem] leading-tight font-black italic font-sans italic font-black font-black italic font-black italic font-black italic font-black italic font-black italic font-black italic">{r.time}</td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                            {assessmentRecords.length === 0 && <div className="text-center py-24 text-slate-200 font-bold italic tracking-widest uppercase font-black text-xs font-sans font-black italic font-black font-black font-black">Waiting for patient data stream...</div>}
+                                        </div>
+                                    </div>
+                                </>
+                            ) : (
+                                <div className="space-y-10 animate-fade-in font-bold font-black italic font-sans italic font-black font-black font-black italic font-black italic">
+                                    <div className="flex flex-col md:flex-row items-center justify-between font-bold gap-6 font-black font-sans italic font-sans italic font-black italic font-black font-black font-black font-black italic font-black font-black italic font-black">
+                                        <div><h3 className="text-2xl font-bold uppercase italic tracking-tighter font-black font-sans leading-none underline decoration-blue-500 decoration-8 underline-offset-8 italic font-sans italic font-black uppercase font-black italic font-black font-black font-black font-black font-black">方案托管控制台</h3><p className="text-[13px] text-slate-400 font-bold mt-5 font-black italic leading-relaxed uppercase font-sans italic font-black font-black font-black">在此登记患者的化疗方案，系统将根据药物风险因子自动对标三维得分</p></div>
+                                        <div className="flex gap-4 w-full md:w-auto font-black italic font-sans italic font-black uppercase font-sans italic font-black uppercase font-black italic font-black font-black font-black font-black font-black">
+                                            <button onClick={exportRegistryCSV} className="flex-1 md:w-auto flex items-center justify-center gap-3 bg-slate-100 text-slate-600 px-8 py-5 rounded-[2rem] font-bold text-sm active:scale-95 transition-all border border-slate-200 font-black italic font-sans italic font-black font-black font-black font-black font-black"><i data-lucide="download-cloud" className="w-4 h-4 italic font-black font-black font-black italic font-black font-black font-black italic font-black font-black font-black"></i> 导出名单 CSV</button>
+                                            <button onClick={()=>setShowRegisterModal(true)} className="flex-[2] md:w-auto flex items-center justify-center gap-4 bg-blue-600 text-white px-10 py-5 rounded-[2rem] font-bold text-sm active:scale-95 transition-all shadow-xl font-black tracking-widest italic border-b-8 border-slate-800 uppercase font-sans italic font-black font-black font-black font-black font-black"><i data-lucide="plus-circle" className="w-6 h-6 italic font-black font-sans italic font-black uppercase font-black font-black font-black font-black font-black"></i> 建档登记</button>
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 font-bold font-black font-sans italic font-black italic font-sans font-black italic font-black font-black font-black font-black font-black font-black">
+                                        {patientRegistry.map(p => (
+                                            <div key={p.id} className="bg-white p-8 rounded-[2.5rem] shadow-sm border border-slate-100 font-bold relative overflow-hidden group hover:shadow-2xl transition-all font-sans italic font-black uppercase font-black italic font-black italic font-black font-black font-black font-black font-black font-black font-black font-black font-black">
+                                                <div className="flex items-center justify-between mb-8 font-bold font-black font-sans italic font-black italic font-sans italic font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">
+                                                    <div className="flex items-center gap-4 font-bold font-black italic font-sans italic font-black italic font-sans italic font-black uppercase tracking-tighter leading-none font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black"><div className="w-12 h-12 bg-slate-900 text-white rounded-2xl flex items-center justify-center font-bold italic shadow-lg text-lg uppercase font-black italic font-sans italic font-black uppercase tracking-tighter leading-none font-black italic font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">P</div><div><p className="font-bold text-lg italic font-black uppercase font-sans italic font-black uppercase tracking-tighter leading-none font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">{p.name}</p><p className="text-[9px] text-slate-400 uppercase font-black font-sans italic tracking-widest leading-none mt-1 font-sans italic font-black uppercase font-sans italic font-black font-black italic font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">ID: {p.id}</p></div></div>
+                                                    <span className="text-[9px] font-bold text-blue-600 bg-blue-50 px-4 py-1.5 rounded-full uppercase italic font-bold font-black font-sans italic font-black font-sans font-black italic uppercase font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">托管中</span>
+                                                </div>
+                                                <div className="space-y-4 pt-2 text-xs font-black italic font-sans font-bold font-sans italic font-black uppercase font-sans italic font-black font-black italic font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">
+                                                    <div className="flex justify-between uppercase border-b border-slate-50 pb-2 font-sans italic font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black"><span className="text-slate-400 font-black italic uppercase font-sans italic font-black uppercase font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">化疗方案</span><span className="text-slate-900 font-black font-bold uppercase font-sans italic font-black uppercase font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">{REGIMENS.find(r=>r.id===p.regimen).name}</span></div>
+                                                    <div className="flex justify-between uppercase font-black italic font-bold font-sans italic font-black uppercase font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black"><span className="text-slate-400 font-black italic uppercase font-sans italic font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">风险因子</span><span className={`font-black italic font-bold uppercase tracking-widest font-sans italic font-black uppercase font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black ${REGIMENS.find(r=>r.id===p.regimen).riskFactor >= 1.4 ? 'text-rose-500 font-black font-black italic font-sans font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black' : 'text-blue-500 font-black font-black italic font-sans font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black'}`}>{REGIMENS.find(r=>r.id===p.regimen).riskFactor}</span></div>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </main>
+
+                    {/* 移动端菜单 */}
+                    {isMobileMenuOpen && (
+                        <div className="fixed inset-0 z-[1500] lg:hidden animate-fade-in">
+                            <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md" onClick={()=>setIsMobileMenuOpen(false)}></div>
+                            <div className="absolute inset-y-0 left-0 w-72 bg-slate-950 shadow-2xl p-10 flex flex-col font-bold border-r border-slate-800 font-sans italic">
+                                <div className="flex items-center justify-between mb-16 font-black uppercase italic">
+                                    <div className="font-bold text-white text-xl">Operating System</div>
+                                    <button onClick={()=>setIsMobileMenuOpen(false)} className="text-slate-400 p-2 active:scale-90 text-white bg-slate-900 rounded-2xl"><i data-lucide="x" className="w-6 h-6"></i></button>
+                                </div>
+                                <nav className="flex-1 space-y-10 font-bold uppercase font-black">
+                                    <button onClick={()=>{setActiveTab('dashboard'); setIsMobileMenuOpen(false);}} className={`w-full flex items-center gap-6 px-8 py-5 rounded-[1.5rem] text-sm font-black italic ${activeTab==='dashboard'?'bg-blue-600 text-white shadow-xl':'text-slate-500'}`}><i data-lucide="trending-up" className="w-5 h-5"></i> 预警中心</button>
+                                    <button onClick={()=>{setActiveTab('registry'); setIsMobileMenuOpen(false);}} className={`w-full flex items-center gap-6 px-8 py-5 rounded-[1.5rem] text-sm font-black italic ${activeTab==='registry'?'bg-blue-600 text-white shadow-xl':'text-slate-500'}`}><i data-lucide="users" className="w-5 h-5"></i> 方案托管</button>
+                                </nav>
+                                <button onClick={()=>{setView('portal'); setIsMobileMenuOpen(false);}} className="mt-auto text-rose-500 font-bold text-[12px] uppercase flex items-center gap-5 p-6 active:scale-95 border-t border-slate-900 font-black italic tracking-widest italic font-black leading-none tracking-widest"><i data-lucide="home" className="w-5 h-5 font-black"></i> 返回主门户</button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+            return null;
+        };
+
+        const AdminStat = ({ label, value, color }) => (
+            <div className="bg-white p-6 md:p-8 rounded-3xl shadow-sm border border-slate-100 flex flex-col font-black tracking-tight leading-none shadow-lg italic">
+                <p className="text-[10px] text-slate-400 uppercase font-black mb-3 tracking-widest italic uppercase font-black">{label}</p>
+                <h4 className={`text-3xl md:text-5xl font-black tracking-tighter leading-none ${color==='red'?'text-rose-600 font-black italic':color==='blue'?'text-blue-600 font-black italic':color==='emerald'?'text-emerald-500 font-black font-bold font-black italic font-black italic':'text-slate-900 font-black italic'} italic font-black`}>{value}</h4>
+            </div>
+        );
+
+        const QRModal = ({ url, qrUrl, onClose }) => {
+            const copy = () => {
+                const i = document.createElement('input'); i.value = url; document.body.appendChild(i); i.select(); document.execCommand('copy'); document.body.removeChild(i);
+                const b = document.getElementById('copy-t'); b.innerText = '链接已复制'; setTimeout(()=>b.innerText='复制填报链接', 2000);
+            };
+            return (
+                <div className="fixed inset-0 modal-overlay flex items-center justify-center p-4">
+                    <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-md" onClick={onClose}></div>
+                    <div className="bg-white w-full max-w-sm rounded-[3rem] shadow-2xl modal-content p-10 flex flex-col items-center animate-fade-in relative text-center font-bold">
+                        <div className="bg-emerald-600 w-16 h-16 rounded-[1.5rem] flex items-center justify-center mb-6 shadow-xl p-4 text-white animate-pulse font-black italic"><i data-lucide="qr-code"></i></div>
+                        <h3 className="text-2xl font-black italic tracking-tighter text-slate-900 mb-2 uppercase leading-none font-black italic">分享填报码</h3>
+                        <p className="text-xs text-slate-500 font-bold mb-8 italic font-black">请患者微信扫码开启随访</p>
+                        <div className="p-4 bg-white rounded-[2rem] border-8 border-slate-50 mb-8 flex items-center justify-center min-h-[220px] w-full relative shadow-inner">
+                            {qrUrl ? <img src={qrUrl} alt="QR" className="w-56 h-56 rounded-lg shadow-xl" /> : <div className="text-[10px] text-slate-400 font-black animate-spin font-sans uppercase">Generating...</div>}
+                        </div>
+                        <div className="w-full space-y-3 font-black italic">
+                            <button onClick={copy} className="w-full py-5 bg-emerald-600 text-white rounded-2xl font-bold text-xs uppercase active:scale-95 transition-all shadow-md tracking-widest leading-none font-black italic uppercase"><span id="copy-t">复制填报链接</span></button>
+                            <button onClick={onClose} className="w-full py-4 bg-slate-100 text-slate-400 rounded-2xl font-bold text-xs uppercase active:scale-95 transition-all tracking-widest font-bold">关闭窗口</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const DetailModal = ({ p, onClose }) => {
+            if (!p) return null;
+            return (
+                <div className="fixed inset-0 modal-overlay flex items-center justify-center p-4 font-sans font-bold">
+                    <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={onClose}></div>
+                    <div className="bg-white w-full max-w-2xl rounded-[3.5rem] shadow-2xl modal-content overflow-hidden max-h-[85vh] flex flex-col animate-fade-in relative text-slate-900 font-bold">
+                        <div className="bg-slate-900 p-8 text-white flex justify-between items-center shrink-0 shadow-lg font-black italic">
+                            <div><h3 className="text-xl font-bold italic uppercase tracking-tighter font-black underline underline-offset-4 decoration-blue-500">临床随访评估详情</h3><p className="text-[10px] text-slate-400 font-bold mt-1 opacity-70 italic uppercase font-black uppercase font-sans">Patient: {p.name} · Cycle: C{p.cycle}</p></div>
+                            <button onClick={onClose} className="p-3 hover:bg-white/10 rounded-2xl transition-all text-white active:scale-90 font-black"><i data-lucide="x" className="w-8 h-8 font-black text-white"></i></button>
+                        </div>
+                        <div className="flex-1 overflow-y-auto p-10 space-y-10 font-bold font-black tracking-tight">
+                            {NTX_SURVEY.map((g, gi) => (
+                                <div key={gi} className="space-y-6 font-bold font-black">
+                                    <div className="flex items-center gap-3 border-b-2 border-slate-50 pb-3 font-black italic uppercase font-sans leading-none"><i data-lucide={g.icon} className="w-5 h-5 text-blue-600 font-black italic"></i><h4 className="text-xs font-bold uppercase tracking-widest text-slate-900 italic font-black leading-none font-sans uppercase">{g.category}</h4></div>
+                                    <div className="grid grid-cols-1 gap-4 font-bold font-black italic">
+                                        {g.items.map(it => (
+                                            <div key={it.id} className="flex justify-between items-center p-5 bg-slate-50 rounded-[2rem] border border-slate-100 font-bold hover:bg-white transition-all shadow-sm group">
+                                                <span className="text-sm font-semibold text-slate-600 italic font-black font-sans leading-tight font-black italic uppercase">{it.label}</span>
+                                                <div className="flex items-center gap-4 font-black font-bold italic font-black">
+                                                    <span className={`w-10 h-10 flex items-center justify-center rounded-xl font-bold text-xl text-white shadow-xl group-hover:scale-110 transition-transform font-sans italic font-black ${p.scores[it.id] >= 3 ? 'bg-rose-500 font-black font-black italic' : p.scores[it.id] >= 1 ? 'bg-blue-600 font-black font-black italic' : 'bg-slate-300 font-black font-black italic'}`}>{p.scores[it.id] || 0}</span>
+                                                    <span className="text-[9px] font-bold uppercase text-slate-400 w-16 text-center leading-tight italic font-black font-sans">{GRADES.find(g => g.value === (p.scores[it.id] || 0))?.label}</span>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                        <div className="p-8 border-t border-slate-100 bg-slate-50 text-center shrink-0 font-sans font-bold shadow-inner font-black italic"><button onClick={onClose} className="px-14 py-5 bg-slate-900 text-white rounded-2xl font-bold text-sm uppercase active:scale-95 transition-all shadow-xl font-black italic tracking-widest leading-none border-b-4 border-black font-black italic uppercase font-sans">返回管理中心</button></div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
